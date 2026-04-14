@@ -4,17 +4,21 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Modal,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import QRCode from 'react-native-qrcode-svg';
 import { RouteProp, useNavigation, useRoute } from '@react-navigation/native';
 import { StackNavigationProp } from '@react-navigation/stack';
 import { ParkingEntry, PricingConfig, RootStackParamList } from '../types';
 import { getEntryById, updateEntry } from '../services/storage';
 import { calcPrice, formatCurrency, fractionLabel, getPricingConfig, PriceBreakdown } from '../services/pricing';
+import { getPixConfig } from '../services/pixConfig';
+import { PixConfig, generatePixPayload } from '../utils/pix';
 import { calcDuration, calcDurationMs, formatDateTime } from '../utils/time';
 
 type Nav = StackNavigationProp<RootStackParamList>;
@@ -27,13 +31,16 @@ export default function TicketScreen() {
 
   const [entry, setEntry] = useState<ParkingEntry | null>(null);
   const [pricing, setPricing] = useState<PricingConfig | null>(null);
+  const [pixConfig, setPixConfig] = useState<PixConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [showPixModal, setShowPixModal] = useState(false);
 
   const loadData = useCallback(async () => {
-    const [e, p] = await Promise.all([getEntryById(entryId), getPricingConfig()]);
+    const [e, p, pix] = await Promise.all([getEntryById(entryId), getPricingConfig(), getPixConfig()]);
     setEntry(e ?? null);
     setPricing(p);
+    setPixConfig(pix);
     setLoading(false);
   }, [entryId]);
 
@@ -267,6 +274,14 @@ export default function TicketScreen() {
               <Text style={styles.btnExitText}>Registrar Saída Agora</Text>
             </TouchableOpacity>
           )}
+          {!isActive && pixConfig && (
+            <TouchableOpacity style={styles.btnPix} onPress={() => setShowPixModal(true)}>
+              <View style={styles.btnPixInner}>
+                <Text style={styles.btnPixLabel}>PIX</Text>
+                <Text style={styles.btnPixText}>Gerar QR Code para pagamento</Text>
+              </View>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity style={styles.btnShare} onPress={handleShare} disabled={exporting}>
             {exporting ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnShareText}>Compartilhar PDF</Text>}
           </TouchableOpacity>
@@ -275,7 +290,87 @@ export default function TicketScreen() {
           </TouchableOpacity>
         </View>
       </ScrollView>
+
+      {/* PIX QR Code Modal */}
+      {pixConfig && (
+        <PixModal
+          visible={showPixModal}
+          onClose={() => setShowPixModal(false)}
+          amount={total}
+          plate={entry.plate}
+          pixConfig={pixConfig}
+          ticketId={entry.id}
+        />
+      )}
     </View>
+  );
+}
+
+function PixModal({
+  visible, onClose, amount, plate, pixConfig, ticketId,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  amount: number;
+  plate: string;
+  pixConfig: PixConfig;
+  ticketId: string;
+}) {
+  const payload = generatePixPayload(pixConfig, amount, `PARK${ticketId.slice(-10)}`);
+
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <View style={styles.modalOverlay}>
+        <View style={styles.modalSheet}>
+          <View style={styles.modalHandle} />
+
+          <View style={styles.modalHeader}>
+            <View style={styles.pixBadgeLarge}>
+              <Text style={styles.pixBadgeLargeText}>PIX</Text>
+            </View>
+            <Text style={styles.modalTitle}>QR Code para Pagamento</Text>
+            <TouchableOpacity onPress={onClose} style={styles.modalCloseBtn}>
+              <Text style={styles.modalCloseBtnText}>✕</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.qrWrapper}>
+            <QRCode
+              value={payload}
+              size={220}
+              color="#1A1A2E"
+              backgroundColor="#FFFFFF"
+              ecl="M"
+            />
+          </View>
+
+          <View style={styles.modalAmountBox}>
+            <Text style={styles.modalAmountLabel}>TOTAL A PAGAR</Text>
+            <Text style={styles.modalAmountValue}>{formatCurrency(amount)}</Text>
+            <Text style={styles.modalPlate}>{plate}</Text>
+          </View>
+
+          <View style={styles.modalInfoBox}>
+            <Text style={styles.modalInfoText}>
+              Aponte a câmera do celular ou abra o app do banco e escaneie o QR Code acima.
+            </Text>
+          </View>
+
+          <View style={styles.modalMerchantRow}>
+            <Text style={styles.modalMerchantLabel}>Recebedor</Text>
+            <Text style={styles.modalMerchantValue}>{pixConfig.merchantName}</Text>
+          </View>
+          <View style={styles.modalMerchantRow}>
+            <Text style={styles.modalMerchantLabel}>Chave PIX</Text>
+            <Text style={styles.modalMerchantValue} numberOfLines={1}>{pixConfig.key}</Text>
+          </View>
+
+          <TouchableOpacity style={styles.modalCloseFullBtn} onPress={onClose}>
+            <Text style={styles.modalCloseFullBtnText}>Fechar</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -295,6 +390,7 @@ function BreakdownRow({ item }: { item: PriceBreakdown }) {
 
 const PRIMARY = '#1A73E8';
 const SUCCESS = '#34A853';
+const PIX_COLOR = '#32BCAD';
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F8F9FA' },
@@ -362,4 +458,75 @@ const styles = StyleSheet.create({
   btnShareText: { color: '#fff', fontWeight: '700', fontSize: 15 },
   btnPrint: { backgroundColor: '#fff', paddingVertical: 14, borderRadius: 12, alignItems: 'center', borderWidth: 1, borderColor: '#E8EAED' },
   btnPrintText: { color: PRIMARY, fontWeight: '700', fontSize: 15 },
+
+  // PIX button
+  btnPix: {
+    borderRadius: 12, paddingVertical: 14, paddingHorizontal: 16,
+    backgroundColor: '#E0F7F5', borderWidth: 2, borderColor: PIX_COLOR,
+    alignItems: 'center',
+  },
+  btnPixInner: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  btnPixLabel: {
+    backgroundColor: PIX_COLOR, color: '#fff', fontWeight: '900',
+    fontSize: 11, paddingHorizontal: 8, paddingVertical: 3,
+    borderRadius: 5, letterSpacing: 1,
+  },
+  btnPixText: { color: '#00695C', fontWeight: '700', fontSize: 15 },
+
+  // PIX Modal
+  modalOverlay: {
+    flex: 1, backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: '#fff', borderTopLeftRadius: 24, borderTopRightRadius: 24,
+    paddingHorizontal: 24, paddingBottom: 40, paddingTop: 12,
+    shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 20, elevation: 12,
+  },
+  modalHandle: {
+    width: 40, height: 4, borderRadius: 2,
+    backgroundColor: '#E0E0E0', alignSelf: 'center', marginBottom: 20,
+  },
+  modalHeader: {
+    flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 24,
+  },
+  pixBadgeLarge: {
+    backgroundColor: PIX_COLOR, paddingHorizontal: 10, paddingVertical: 4,
+    borderRadius: 8,
+  },
+  pixBadgeLargeText: { color: '#fff', fontWeight: '900', fontSize: 14, letterSpacing: 1 },
+  modalTitle: { flex: 1, fontSize: 18, fontWeight: '700', color: '#202124' },
+  modalCloseBtn: { padding: 6 },
+  modalCloseBtnText: { fontSize: 18, color: '#5F6368' },
+
+  qrWrapper: {
+    alignSelf: 'center', padding: 20,
+    backgroundColor: '#fff', borderRadius: 16,
+    borderWidth: 1, borderColor: '#E8EAED',
+    marginBottom: 20,
+    shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 8, elevation: 2,
+  },
+
+  modalAmountBox: { alignItems: 'center', marginBottom: 16 },
+  modalAmountLabel: { fontSize: 11, fontWeight: '700', color: '#5F6368', letterSpacing: 1 },
+  modalAmountValue: { fontSize: 36, fontWeight: '900', color: PIX_COLOR, marginTop: 2 },
+  modalPlate: { fontSize: 13, color: '#5F6368', fontFamily: 'monospace', marginTop: 4 },
+
+  modalInfoBox: {
+    backgroundColor: '#E0F7F5', borderRadius: 10, padding: 12, marginBottom: 16,
+  },
+  modalInfoText: { fontSize: 13, color: '#00695C', textAlign: 'center', lineHeight: 18 },
+
+  modalMerchantRow: {
+    flexDirection: 'row', justifyContent: 'space-between',
+    paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#F1F3F4',
+  },
+  modalMerchantLabel: { fontSize: 13, color: '#5F6368' },
+  modalMerchantValue: { fontSize: 13, fontWeight: '600', color: '#202124', maxWidth: '60%' },
+
+  modalCloseFullBtn: {
+    marginTop: 20, backgroundColor: PIX_COLOR,
+    borderRadius: 12, paddingVertical: 14, alignItems: 'center',
+  },
+  modalCloseFullBtnText: { color: '#fff', fontWeight: '700', fontSize: 16 },
 });

@@ -20,27 +20,33 @@ import {
   getPricingConfig,
   savePricingConfig,
 } from '../services/pricing';
+import { getPixConfig, savePixConfig, clearPixConfig } from '../services/pixConfig';
+import { PixConfig, PixKeyType, PIX_KEY_TYPES, pixKeyTypeLabel } from '../utils/pix';
 
 const FRACTION_OPTIONS = [15, 30, 60];
 
 export default function PricingScreen() {
   const navigation = useNavigation();
   const [config, setConfig] = useState<PricingConfig>(DEFAULT_PRICING);
+  const [pixConfig, setPixConfig] = useState<PixConfig | null>(null);
+  const [pixEnabled, setPixEnabled] = useState(false);
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     getPricingConfig().then(setConfig);
+    getPixConfig().then((p) => {
+      if (p) { setPixConfig(p); setPixEnabled(true); }
+    });
   }, []);
 
   const handleSave = useCallback(async () => {
-    // Validate: at least one band, last band must be unlimited
     if (config.bands.length === 0) {
       Alert.alert('Erro', 'Adicione pelo menos uma faixa de preço.');
       return;
     }
     const lastBand = config.bands[config.bands.length - 1];
     if (lastBand.upToMinutes !== null) {
-      Alert.alert('Atenção', 'A última faixa deve ter limite de tempo "Sem limite" para cobrir qualquer permanência.');
+      Alert.alert('Atenção', 'A última faixa deve ter limite "Sem limite" para cobrir qualquer permanência.');
       return;
     }
     for (const band of config.bands) {
@@ -49,10 +55,27 @@ export default function PricingScreen() {
         return;
       }
     }
+    if (pixEnabled) {
+      if (!pixConfig?.key?.trim()) {
+        Alert.alert('Erro', 'Informe a chave PIX para habilitar o pagamento.');
+        return;
+      }
+      if (!pixConfig?.merchantName?.trim()) {
+        Alert.alert('Erro', 'Informe o nome do recebedor PIX.');
+        return;
+      }
+      if (!pixConfig?.merchantCity?.trim()) {
+        Alert.alert('Erro', 'Informe a cidade do recebedor PIX.');
+        return;
+      }
+      await savePixConfig(pixConfig);
+    } else {
+      await clearPixConfig();
+    }
     await savePricingConfig(config);
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
-  }, [config]);
+  }, [config, pixConfig, pixEnabled]);
 
   const updateBand = (id: string, changes: Partial<PricingBand>) => {
     setConfig((prev) => ({
@@ -63,7 +86,6 @@ export default function PricingScreen() {
 
   const addBand = () => {
     const lastBand = config.bands[config.bands.length - 1];
-    // Insert a new finite band before the last unlimited one
     const newBand: PricingBand = {
       id: Date.now().toString(),
       label: 'Nova faixa',
@@ -71,9 +93,8 @@ export default function PricingScreen() {
       ratePerFraction: 3.0,
       fractionMinutes: 60,
     };
-    const insertAt = config.bands.length - 1;
     const newBands = [...config.bands];
-    newBands.splice(insertAt, 0, newBand);
+    newBands.splice(config.bands.length - 1, 0, newBand);
     setConfig((prev) => ({ ...prev, bands: newBands }));
   };
 
@@ -92,22 +113,37 @@ export default function PricingScreen() {
     ]);
   };
 
+  const updatePixConfig = (changes: Partial<PixConfig>) => {
+    setPixConfig((prev) => ({
+      key: '',
+      keyType: 'cpf',
+      merchantName: '',
+      merchantCity: '',
+      ...prev,
+      ...changes,
+    }));
+  };
+
   return (
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={styles.container}>
-        {/* Header */}
         <View style={styles.header}>
           <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
             <Text style={styles.backBtnText}>← Voltar</Text>
           </TouchableOpacity>
-          <Text style={styles.headerTitle}>Tabela de Preços</Text>
+          <Text style={styles.headerTitle}>Configurações</Text>
           <TouchableOpacity onPress={handleSave} style={styles.saveBtn}>
             <Text style={styles.saveBtnText}>{saved ? '✓ Salvo' : 'Salvar'}</Text>
           </TouchableOpacity>
         </View>
 
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-          {/* Info card */}
+
+          {/* ── Tabela de preços ─────────────────────────────────── */}
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionHeaderText}>TABELA DE PREÇOS</Text>
+          </View>
+
           <View style={styles.infoCard}>
             <Text style={styles.infoTitle}>Como funciona</Text>
             <Text style={styles.infoText}>
@@ -115,7 +151,6 @@ export default function PricingScreen() {
             </Text>
           </View>
 
-          {/* Minimum */}
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>Tempo mínimo cobrado</Text>
             <View style={styles.row}>
@@ -130,7 +165,6 @@ export default function PricingScreen() {
             <Text style={styles.hint}>Ex: 15 = cobra no mínimo 15 min mesmo que o veículo saia antes.</Text>
           </View>
 
-          {/* Bands */}
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>Faixas de preço</Text>
             {config.bands.map((band, index) => (
@@ -149,16 +183,13 @@ export default function PricingScreen() {
             </TouchableOpacity>
           </View>
 
-          {/* Daily max */}
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>Diária máxima</Text>
             <View style={styles.row}>
               <Text style={styles.rowLabel}>Cobrar diária máxima</Text>
               <Switch
                 value={config.dailyMaxPrice !== null}
-                onValueChange={(v) =>
-                  setConfig((p) => ({ ...p, dailyMaxPrice: v ? 40.0 : null }))
-                }
+                onValueChange={(v) => setConfig((p) => ({ ...p, dailyMaxPrice: v ? 40.0 : null }))}
                 trackColor={{ true: PRIMARY }}
               />
             </View>
@@ -169,9 +200,7 @@ export default function PricingScreen() {
                   <TextInput
                     style={styles.smallInput}
                     value={String(config.dailyMaxPrice)}
-                    onChangeText={(v) =>
-                      setConfig((p) => ({ ...p, dailyMaxPrice: parseFloat(v.replace(',', '.')) || 0 }))
-                    }
+                    onChangeText={(v) => setConfig((p) => ({ ...p, dailyMaxPrice: parseFloat(v.replace(',', '.')) || 0 }))}
                     keyboardType="decimal-pad"
                   />
                 </View>
@@ -180,12 +209,104 @@ export default function PricingScreen() {
             )}
           </View>
 
-          {/* Preview */}
           <PricingPreview config={config} />
 
-          {/* Reset */}
+          {/* ── PIX ───────────────────────────────────────────────── */}
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionHeaderText}>PAGAMENTO PIX</Text>
+          </View>
+
+          <View style={styles.section}>
+            <View style={styles.row}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sectionTitle}>Habilitar QR Code PIX</Text>
+                <Text style={styles.hint}>Gera um QR Code com o valor exato no ticket de saída.</Text>
+              </View>
+              <Switch
+                value={pixEnabled}
+                onValueChange={(v) => {
+                  setPixEnabled(v);
+                  if (v && !pixConfig) {
+                    setPixConfig({ key: '', keyType: 'cpf', merchantName: '', merchantCity: '' });
+                  }
+                }}
+                trackColor={{ true: PIX_COLOR }}
+              />
+            </View>
+          </View>
+
+          {pixEnabled && (
+            <View style={styles.section}>
+              <View style={styles.pixHeader}>
+                <Text style={styles.pixIcon}>PIX</Text>
+                <Text style={styles.sectionTitle}>Dados do recebedor</Text>
+              </View>
+
+              {/* Key type selector */}
+              <Text style={styles.rowLabel}>Tipo de chave</Text>
+              <View style={styles.keyTypeGrid}>
+                {PIX_KEY_TYPES.map((t) => (
+                  <TouchableOpacity
+                    key={t.value}
+                    style={[styles.keyTypeBtn, pixConfig?.keyType === t.value && styles.keyTypeBtnActive]}
+                    onPress={() => updatePixConfig({ keyType: t.value })}
+                  >
+                    <Text style={[styles.keyTypeBtnText, pixConfig?.keyType === t.value && styles.keyTypeBtnTextActive]}>
+                      {t.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              {/* Key value */}
+              <Text style={[styles.rowLabel, { marginTop: 14 }]}>
+                Chave PIX ({pixKeyTypeLabel(pixConfig?.keyType ?? 'cpf')})
+              </Text>
+              <TextInput
+                style={styles.pixInput}
+                value={pixConfig?.key ?? ''}
+                onChangeText={(v) => updatePixConfig({ key: v })}
+                placeholder={pixKeyPlaceholder(pixConfig?.keyType ?? 'cpf')}
+                placeholderTextColor="#aaa"
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType={pixConfig?.keyType === 'email' ? 'email-address' : pixConfig?.keyType === 'phone' ? 'phone-pad' : 'default'}
+              />
+
+              {/* Merchant name */}
+              <Text style={[styles.rowLabel, { marginTop: 14 }]}>Nome do recebedor (max 25 caracteres)</Text>
+              <TextInput
+                style={styles.pixInput}
+                value={pixConfig?.merchantName ?? ''}
+                onChangeText={(v) => updatePixConfig({ merchantName: v.slice(0, 25) })}
+                placeholder="Ex: Estacionamento Centro"
+                placeholderTextColor="#aaa"
+                autoCorrect={false}
+                maxLength={25}
+              />
+
+              {/* Merchant city */}
+              <Text style={[styles.rowLabel, { marginTop: 14 }]}>Cidade (max 15 caracteres)</Text>
+              <TextInput
+                style={styles.pixInput}
+                value={pixConfig?.merchantCity ?? ''}
+                onChangeText={(v) => updatePixConfig({ merchantCity: v.slice(0, 15) })}
+                placeholder="Ex: Sao Paulo"
+                placeholderTextColor="#aaa"
+                autoCorrect={false}
+                maxLength={15}
+              />
+
+              <View style={styles.pixInfoBox}>
+                <Text style={styles.pixInfoText}>
+                  O QR Code é gerado <Text style={{ fontWeight: '700' }}>localmente no dispositivo</Text>, seguindo o padrão oficial do Banco Central (EMV QR Code). Nenhum dado é enviado a servidores externos.
+                </Text>
+              </View>
+            </View>
+          )}
+
           <TouchableOpacity style={styles.resetBtn} onPress={resetToDefault}>
-            <Text style={styles.resetText}>Restaurar configuração padrão</Text>
+            <Text style={styles.resetText}>Restaurar tabela de preços padrão</Text>
           </TouchableOpacity>
         </ScrollView>
       </View>
@@ -193,13 +314,19 @@ export default function PricingScreen() {
   );
 }
 
+function pixKeyPlaceholder(type: PixKeyType): string {
+  const map: Record<PixKeyType, string> = {
+    cpf: '000.000.000-00',
+    cnpj: '00.000.000/0000-00',
+    phone: '+55 (11) 99999-9999',
+    email: 'seuemail@exemplo.com',
+    random: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx',
+  };
+  return map[type];
+}
+
 function BandCard({
-  band,
-  index,
-  isLast,
-  prevUpTo,
-  onUpdate,
-  onRemove,
+  band, index, isLast, prevUpTo, onUpdate, onRemove,
 }: {
   band: PricingBand;
   index: number;
@@ -215,9 +342,7 @@ function BandCard({
   return (
     <View style={styles.bandCard}>
       <View style={styles.bandHeader}>
-        <View style={styles.bandBadge}>
-          <Text style={styles.bandBadgeText}>{index + 1}</Text>
-        </View>
+        <View style={styles.bandBadge}><Text style={styles.bandBadgeText}>{index + 1}</Text></View>
         <TextInput
           style={styles.bandLabelInput}
           value={band.label}
@@ -230,17 +355,12 @@ function BandCard({
         </TouchableOpacity>
       </View>
 
-      <Text style={styles.bandRange}>
-        {fromLabel} → {toLabel}
-      </Text>
+      <Text style={styles.bandRange}>{fromLabel} → {toLabel}</Text>
 
-      {/* Limit */}
       <View style={styles.bandRow}>
         <Text style={styles.bandRowLabel}>Limite desta faixa</Text>
         {isLast ? (
-          <View style={styles.unlimitedBadge}>
-            <Text style={styles.unlimitedText}>Sem limite</Text>
-          </View>
+          <View style={styles.unlimitedBadge}><Text style={styles.unlimitedText}>Sem limite</Text></View>
         ) : (
           <View style={styles.inputWithUnit}>
             <TextInput
@@ -256,7 +376,6 @@ function BandCard({
         )}
       </View>
 
-      {/* Rate */}
       <View style={styles.bandRow}>
         <Text style={styles.bandRowLabel}>Valor por fração (R$)</Text>
         <TextInput
@@ -267,7 +386,6 @@ function BandCard({
         />
       </View>
 
-      {/* Fraction selector */}
       <View style={styles.bandRow}>
         <Text style={styles.bandRowLabel}>Fração de cobrança</Text>
         <View style={styles.fractionBtns}>
@@ -294,7 +412,7 @@ function BandCard({
 
 function PricingPreview({ config }: { config: PricingConfig }) {
   const examples = [30, 60, 90, 120, 180, 240, 360, 480];
-  const { calcPrice, formatCurrency: fc } = require('../services/pricing');
+  const { calcPrice } = require('../services/pricing');
 
   return (
     <View style={styles.section}>
@@ -309,14 +427,14 @@ function PricingPreview({ config }: { config: PricingConfig }) {
           return (
             <View key={min} style={styles.previewRow}>
               <Text style={styles.previewCell}>{minutesToLabel(min)}</Text>
-              <Text style={[styles.previewCell, styles.previewValue]}>{fc(total)}</Text>
+              <Text style={[styles.previewCell, styles.previewValue]}>{formatCurrency(total)}</Text>
             </View>
           );
         })}
         {config.dailyMaxPrice !== null && (
           <View style={[styles.previewRow, styles.previewDailyRow]}>
             <Text style={[styles.previewCell, styles.previewDailyText]}>Diária máxima</Text>
-            <Text style={[styles.previewCell, styles.previewDailyText]}>{fc(config.dailyMaxPrice)}</Text>
+            <Text style={[styles.previewCell, styles.previewDailyText]}>{formatCurrency(config.dailyMaxPrice)}</Text>
           </View>
         )}
       </View>
@@ -333,6 +451,7 @@ function minutesToLabel(minutes: number): string {
 }
 
 const PRIMARY = '#1A73E8';
+const PIX_COLOR = '#32BCAD';
 const BORDER = '#E8EAED';
 const GREY = '#5F6368';
 const LIGHT = '#F8F9FA';
@@ -340,13 +459,8 @@ const LIGHT = '#F8F9FA';
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: LIGHT },
   header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: PRIMARY,
-    paddingHorizontal: 16,
-    paddingTop: 56,
-    paddingBottom: 16,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    backgroundColor: PRIMARY, paddingHorizontal: 16, paddingTop: 56, paddingBottom: 16,
   },
   headerTitle: { color: '#fff', fontSize: 18, fontWeight: '700' },
   backBtn: { paddingVertical: 4, minWidth: 70 },
@@ -356,6 +470,9 @@ const styles = StyleSheet.create({
 
   content: { padding: 16, gap: 12, paddingBottom: 40 },
 
+  sectionHeader: { paddingHorizontal: 4, paddingTop: 8, paddingBottom: 2 },
+  sectionHeaderText: { fontSize: 11, fontWeight: '700', color: GREY, letterSpacing: 1.5 },
+
   infoCard: { backgroundColor: '#E8F0FE', borderRadius: 10, padding: 14, borderLeftWidth: 4, borderLeftColor: PRIMARY },
   infoTitle: { fontSize: 14, fontWeight: '700', color: PRIMARY, marginBottom: 4 },
   infoText: { fontSize: 13, color: '#3C4043', lineHeight: 18 },
@@ -364,7 +481,7 @@ const styles = StyleSheet.create({
   sectionTitle: { fontSize: 15, fontWeight: '700', color: '#202124', marginBottom: 12 },
 
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#F1F3F4' },
-  rowLabel: { fontSize: 14, color: '#202124' },
+  rowLabel: { fontSize: 14, color: '#202124', marginBottom: 6 },
   smallInput: { borderWidth: 1, borderColor: BORDER, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6, fontSize: 15, fontWeight: '600', color: '#202124', minWidth: 64, textAlign: 'center' },
   hint: { fontSize: 12, color: GREY, marginTop: 6 },
 
@@ -389,7 +506,6 @@ const styles = StyleSheet.create({
   fractionBtnText: { fontSize: 13, color: GREY, fontWeight: '600' },
   fractionBtnTextActive: { color: '#fff' },
   bandSummary: { fontSize: 12, color: PRIMARY, fontWeight: '600', marginTop: 8, textAlign: 'right' },
-
   addBandBtn: { borderWidth: 1, borderColor: PRIMARY, borderStyle: 'dashed', borderRadius: 10, padding: 12, alignItems: 'center', marginTop: 4 },
   addBandText: { color: PRIMARY, fontWeight: '700', fontSize: 14 },
 
@@ -404,4 +520,29 @@ const styles = StyleSheet.create({
 
   resetBtn: { alignItems: 'center', padding: 14 },
   resetText: { color: '#EA4335', fontSize: 14, fontWeight: '600' },
+
+  // PIX styles
+  pixHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 16 },
+  pixIcon: {
+    backgroundColor: PIX_COLOR, color: '#fff', fontWeight: '900', fontSize: 12,
+    paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, letterSpacing: 1,
+  },
+  keyTypeGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 4 },
+  keyTypeBtn: {
+    paddingHorizontal: 14, paddingVertical: 7, borderRadius: 20,
+    borderWidth: 1, borderColor: BORDER, backgroundColor: '#fff',
+  },
+  keyTypeBtnActive: { backgroundColor: PIX_COLOR, borderColor: PIX_COLOR },
+  keyTypeBtnText: { fontSize: 13, color: GREY, fontWeight: '600' },
+  keyTypeBtnTextActive: { color: '#fff' },
+  pixInput: {
+    borderWidth: 1.5, borderColor: BORDER, borderRadius: 10,
+    paddingHorizontal: 14, paddingVertical: 11,
+    fontSize: 14, color: '#202124', backgroundColor: LIGHT,
+  },
+  pixInfoBox: {
+    backgroundColor: '#E0F7F5', borderRadius: 10, padding: 12,
+    marginTop: 16, borderLeftWidth: 3, borderLeftColor: PIX_COLOR,
+  },
+  pixInfoText: { fontSize: 12, color: '#00695C', lineHeight: 18 },
 });
